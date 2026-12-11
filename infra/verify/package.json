@@ -1,0 +1,6 @@
+{
+  "name": "verify",
+  "private": true,
+  "type": "module",
+  "dependencies": { "cbor-x": "^1.6.0" }
+}

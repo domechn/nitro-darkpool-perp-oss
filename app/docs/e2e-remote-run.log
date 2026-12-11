@@ -1,0 +1,56 @@
+=== host health ===
+{"ok":true,"enclave":true,"awaitingReset":true,"index":null,"errors":["2026-12-09T18:58:49.727Z chain root is non-zero but enclave is fresh: waiting for owner Vault.resetEpoch() (testnet only)","2026-12-09T18:58:59.791Z chain root is non-zero but enclave is fresh: waiting for owner Vault.resetEpoch() (testnet only)","2026-12-09T18:59:09.839Z chain root is non-zero but enclave is fresh: waiting for owner Vault.resetEpoch() (testnet only)"]}
+=== Vault.resetEpoch (host is waiting for it) ===
+resetEpoch tx 0x4f554a4a82cba595642866530279eac647fc7ded0845527b01b36ff78939a1c7 (old root 0x2b9b6d5f5f3233bb8ba4f21138b32fbf3e56f239e6ea9453ae2536a42b030baf, nextBatchId 13)
+=== verify attestation (real, pinned AWS root, PCR0 from the build) ===
+PASS  COSE_Sign1 parses  [module_id=i-<INSTANCE_ID>-enc<ENCLAVE_ID> digest=SHA384]
+PASS  digest is SHA384
+PASS  COSE alg is ES384 (-35)  [alg=-35]
+PASS  COSE signature verifies with leaf certificate
+PASS  root is the pinned AWS Nitro root CA  [641A0321A3E244EFE456463195D606317ED7CDCC3C1756E09893F3C68F79BB5B]
+PASS  cabundle[0] equals the trusted root
+PASS  certificate chain leaf -> root verifies (valid at attestation time)  [5 certs, timestamp 2026-12-09T18:59:22.738Z]
+PASS  PCR0 is non-zero  [a0663a7bfafba4d59a84d0aacf682fe845213eea74f69f8bfa7310fdb3c82a57d02ef58d566ce5d5730ed2918b7a7708]
+PASS  PCR0 matches expected
+PASS  nonce echoed
+PASS  public_key is a 65-byte secp256k1 key (signer)  [0xd1e8e9c1902546e1f51bb385b724f8fde97bc3f3]
+PASS  signer matches host-reported signer_address
+PASS  user_data equals enc pubkey
+RESULT: VERIFIED  pcr0=a0663a7bfafba4d59a84d0aacf682fe845213eea74f69f8bfa7310fdb3c82a57d02ef58d566ce5d5730ed2918b7a7708 signer=0xd1e8e9c1902546e1f51bb385b724f8fde97bc3f3
+=== register enclave signer ===
+PASS  COSE_Sign1 parses
+PASS  digest is SHA384
+PASS  COSE alg is ES384 (-35)
+PASS  COSE signature verifies with leaf certificate
+PASS  root is the pinned AWS Nitro root CA
+PASS  cabundle[0] equals the trusted root
+PASS  certificate chain leaf -> root verifies (valid at attestation time)
+PASS  PCR0 is non-zero
+PASS  PCR0 matches expected
+PASS  nonce echoed
+PASS  public_key is a 65-byte secp256k1 key (signer)
+PASS  signer matches host-reported signer_address
+PASS  user_data equals enc pubkey
+registered signer 0xd1e8e9c1902546e1f51bb385b724f8fde97bc3f3 pcr0 a0663a7bfafba4d59a84d0aacf682fe845213eea74f69f8bfa7310fdb3c82a57d02ef58d566ce5d5730ed2918b7a7708 tx 0x26da4cae22f555e03c3817d153de844fec3b2069aceaeba279c69f94b6302ea5
+=== scripted user ===
+PASS attestation verified (COSE + chain) pcr0=a0663a7bfafba4d5... signer=0xd1e8e9c1902546e1f51bb385b724f8fde97bc3f3
+PASS signer is registered in EnclaveRegistry
+PASS faucet mint + deposit 5000 USDT (tx 0x71fc51fb35b90102fee5603ef4f91fb8ab2534289b4631ca2ffd90f9aff601f8)
+PASS enclave credited the deposit, receipt signature valid
+PASS liquidity bands {"bid":{"p10":"med","p50":"high"},"ask":{"p10":"med","p50":"high"}}
+PASS RFQ 0.1 BTC buy answered: full (signed)
+PASS RFQ 1000 BTC buy answered: partial (signed)
+PASS encrypted GTC order accepted, ack receipt seq=91 sigOk=true
+PASS order cancelled
+PASS fill receipt: bought 10000000 (1e-8 BTC) @ 50925553084, pos 10000000, signature valid
+PASS my balance/position verified: Merkle proof against on-chain root 0x88003775df1bd06a... (batch 14)
+PASS per-user blob decrypts with my view key and matches the committed leaf
+     batch 14 tx 0x3b67af14b2dbe23aea0b032c75fa06953c26746942dbd35b4fff98702c3ff92a root 0x88003775df1bd06a198ace282d918e5db43b3a649febdf98e4fe765806923382
+     batch 13 tx 0x33e82b654e7cc00f844da9e6db32c797851d33a11bfad6a05182f9b01f16b253 root 0x8f375aa88f7cdd25d6a7833f3bffd48bd441cb71f22cdf31e115b3e0b440c87c
+PASS position closed @ 50903944234, balance 24997839115
+PASS withdraw 1000 USDT queued (queued_for_next_batch)
+PASS withdrawal paid on chain: wallet USDT +1000000000
+PASS final enclave balance 23997839115
+E2E USER OK
+REMOTE E2E PASSED
+EXIT 0

@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DarkPool Perp: hidden-order BTC-PERP in a Nitro Enclave</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>DarkPool Perp <span class="mut">BTC-PERP, hidden orders, matched inside an AWS Nitro Enclave</span></h1>
+  <div class="hdr-row">
+    <span id="net" class="pill">no wallet</span>
+    <span id="idx" class="pill num">index: -</span>
+    <button id="theme" class="ghost" title="Toggle dark/light theme">Theme</button>
+  </div>
+  <div class="hdr-row">
+    <button id="connect" class="pri">Connect MetaMask</button>
+    <button id="disconnect">Disconnect</button>
+    <span id="who" class="mono mut"></span>
+  </div>
+  <div class="hdr-row">
+    <span class="mut">Session key</span><span id="sessInfo" class="pill mut">-</span>
+    <button id="reauth">Re-authorize</button><button id="revoke" class="danger">Revoke</button>
+  </div>
+</header>
+
+<main>
+  <section class="card wide" aria-label="Getting started">
+    <ol id="steps" class="steps">
+      <li data-step="connect"><b>1</b><span>Connect<small>wallet + one session signature</small></span></li>
+      <li data-step="funds"><b>2</b><span>Get test funds<small>free USDT and gas from the faucet</small></span></li>
+      <li data-step="deposit"><b>3</b><span>Deposit<small>move USDT into the Vault</small></span></li>
+      <li data-step="trade"><b>4</b><span>Trade<small>place an encrypted order</small></span></li>
+    </ol>
+  </section>
+
+  <section class="card wide">
+    <h2>BTC index price (mark/index, not trades)</h2>
+    <div class="row seg"><button data-iv="1m">1m</button><button data-iv="5m">5m</button><button data-iv="15m">15m</button><button data-iv="1h">1h</button><span id="chartNote" class="mut"></span></div>
+    <div class="chartWrap"><div id="chart"></div><div id="fillTip" class="fillTip mono" hidden></div></div>
+    <p class="note">Candles are the host's index price (Binance BTCUSDT). The pool publishes no trade tape, so no market trades are drawn. Arrows are your own fills (one per bar and side, hover or tap for details), read from your locally decrypted receipts and kept only in this browser.</p>
+  </section>
+
+  <section class="card">
+    <h2>Funds</h2>
+    <dl class="kv">
+      <dt>Wallet USDT</dt><dd id="walBal" class="num">-</dd>
+      <dt>Vault available</dt><dd id="vaultBal" class="num">-</dd>
+    </dl>
+    <div class="row"><button id="mint">Get test funds</button><span class="mut">free USDT (+ tBNB for gas)</span></div>
+    <div id="mintHint" class="hint"></div>
+    <div class="row">
+      <label for="amt">Deposit USDT</label><input id="amt" inputmode="decimal" autocomplete="off" value="1000">
+      <button id="dep" class="pri">Deposit to Vault</button>
+    </div>
+    <div id="depHint" class="hint"></div>
+    <div class="row">
+      <label for="wdamt">Withdraw USDT</label><input id="wdamt" inputmode="decimal" autocomplete="off" value="100">
+      <button id="wd">Withdraw</button>
+    </div>
+    <div id="wdHint" class="hint"></div>
+    <div id="wdStatus" class="status" aria-live="polite"></div>
+    <p class="note">Deposits are public on chain. The enclave credits them once the host forwards the event. Withdrawals are signed by the enclave and paid in the next batch.</p>
+  </section>
+
+  <section class="card">
+    <h2>Place an encrypted order</h2>
+    <div class="row">
+      <div class="side" role="radiogroup" aria-label="Side">
+        <input type="radio" name="side" id="sideBuy" value="0" checked><label for="sideBuy" class="buy">Buy / long</label>
+        <input type="radio" name="side" id="sideSell" value="1"><label for="sideSell" class="sell">Sell / short</label>
+      </div>
+    </div>
+    <div class="row">
+      <label for="size">Amount</label><input id="size" inputmode="decimal" autocomplete="off" value="0.01">
+      <div class="side unit" role="radiogroup" aria-label="Amount unit">
+        <input type="radio" name="unit" id="unitBtc" value="btc" checked><label for="unitBtc">BTC</label>
+        <input type="radio" name="unit" id="unitUsdt" value="usdt"><label for="unitUsdt">USDT</label>
+      </div>
+    </div>
+    <div class="row">
+      <label for="price">Limit price</label><input id="price" inputmode="decimal" autocomplete="off" placeholder="index +0.2%">
+      <label for="tif">Type</label>
+      <select id="tif"><option value="1">IOC (take now)</option><option value="0">GTC (rest hidden)</option></select>
+    </div>
+    <div id="preview" class="preview" aria-live="polite"></div>
+    <div class="row"><button id="place" class="pri">Place order</button></div>
+    <div id="placeHint" class="hint"></div>
+    <p class="note">The host only sees a ChaCha20-Poly1305 ciphertext addressed to the enclave key. Fills come back as enclave-signed receipts encrypted to your reply key.</p>
+  </section>
+
+  <section class="card">
+    <h2>Position (private)</h2>
+    <div class="tbl"><table id="posTbl"></table></div>
+    <div class="row"><button id="closePos" class="danger">Close position</button></div>
+  </section>
+
+  <section class="card">
+    <h2>Open orders (private)</h2>
+    <div class="row"><button id="cancelAll" class="danger">Cancel all</button></div>
+    <div class="tbl"><table id="ordersTbl"></table></div>
+  </section>
+
+  <section class="card">
+    <h2>My account (private)</h2>
+    <div class="row"><button id="refresh">Query account</button></div>
+    <div class="tbl"><table id="acct"></table></div>
+    <h3>My fills</h3>
+    <div class="tbl scroll"><table id="fills"></table></div>
+    <h3>My orders on chain</h3>
+    <div class="row"><label for="evFilter">Show</label><select id="evFilter"><option value="all">All</option><option value="orders">Orders</option><option value="fills">Fills</option><option value="liquidations">Liquidations</option><option value="cancels">Cancels</option><option value="withdrawals">Withdrawals</option></select></div>
+    <div class="tbl scroll"><table id="chainEvents"></table></div>
+    <p class="note">Decrypted in this browser from the settleBatch calldata (not from the host): every order, fill and cancel is encrypted to your key and tagged so only you can find it.</p>
+  </section>
+
+  <section class="card">
+    <h2>Public liquidity bands (enclave-signed)</h2>
+    <div id="bands" class="mono">-</div>
+    <div class="row"><label for="rfqSize">RFQ size BTC</label><input id="rfqSize" inputmode="decimal" value="1">
+      <select id="rfqSide" aria-label="RFQ side"><option value="0">buy</option><option value="1">sell</option></select><button id="rfq">Ask</button></div>
+    <div id="rfqAns" class="mono"></div>
+    <p class="note">Only low/med/high within +-0.1% and +-0.5% of index. No book, no tape.</p>
+  </section>
+
+  <section class="card">
+    <h2>Verify the enclave</h2>
+    <div class="row"><button id="att">Fetch attestation</button></div>
+    <div id="attOut" class="mono">-</div>
+    <p class="note">The browser shows PCR0 and the signer. The full COSE_Sign1 signature and the certificate chain to the AWS Nitro root CA are verified by <span class="mono">scripts/verify-attestation.js</span>, not in this page.</p>
+  </section>
+
+  <section class="card">
+    <h2>Verify my balance against the on-chain root</h2>
+    <div class="row"><button id="verify">Check Merkle proof</button></div>
+    <div id="verifyNew" class="warn"></div>
+    <div id="verifyOut" class="mono"><span class="mut">Not checked yet.</span></div>
+  </section>
+
+  <section class="card wide"><h2>Batches (settled on chain by the relayer, which only pays gas)</h2><div class="tbl scroll"><table id="batches"></table></div></section>
+  <section class="card wide"><h2>Receipts and log</h2><div id="log" class="mono"></div></section>
+</main>
+<div id="toasts" aria-live="polite" aria-relevant="additions"></div>
+<script src="vendor/darkpool.bundle.js"></script>
+<script src="vendor/lightweight-charts.js"></script>
+<script src="liq.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

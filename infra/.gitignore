@@ -1,0 +1,11 @@
+node_modules/
+cdk.out/
+cdk-outputs.json
+dist/
+target/
+*.key
+.env
+verify/root.pem
+verify/root.zip
+cdk.out.destroy/
+cdk.context.json

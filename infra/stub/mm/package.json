@@ -1,0 +1,6 @@
+{
+  "name": "stub-mm",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": { "start": "node mm.js" }
+}

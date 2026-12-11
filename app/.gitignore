@@ -1,0 +1,15 @@
+node_modules/
+target/
+build/
+out/
+cache/
+broadcast/
+*.key
+*.eif
+.env
+.run/
+contracts/lib/
+enclave/target/
+enclave/darkpool-enclave
+faucet-claims.json
+.snapshots/
