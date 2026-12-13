@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { authorizeSession, eciesEncrypt, eciesDecrypt, orderDigest, domain, pkOf, buildEnvelope, newKeypair, openReceipt, batchDigest, hex, unhex, Wallet, verifyProof, leafHash, TYPES } from "../darkpool.js";
+import { authorizeSession, deriveViewKey, eciesEncrypt, eciesDecrypt, orderDigest, domain, pkOf, buildEnvelope, newKeypair, openReceipt, batchDigest, hex, unhex, Wallet, verifyProof, leafHash, TYPES } from "../darkpool.js";
 import { recoverAddress, TypedDataEncoder } from "ethers";
 
 // ECIES vector (docs/vectors, CONTRACT.md)
@@ -37,4 +37,16 @@ const au = await authorizeSession(w, dom, sw.address, 4102444800);
 assert.equal(au.sig.slice(2), vSig);
 assert.equal(TypedDataEncoder.hash(dom, { Authorize: TYPES.Authorize }, { trader: w.address, session: sw.address, expiry: 4102444800 }), "0x" + vDigest);
 assert.equal(recoverAddress("0x" + vDigest, au.sig).toLowerCase(), w.address.toLowerCase());
+
+// Deterministic ViewKey derivation: same wallet + domain always recovers identical X25519 keypair
+const vk1 = await deriveViewKey(w, dom);
+const vk2 = await deriveViewKey(w, dom);
+assert.equal(hex(vk1.sk), hex(vk2.sk));
+assert.equal(hex(vk1.pk), hex(vk2.pk));
+const vkOtherChain = await deriveViewKey(w, domain(5611, "0x" + "22".repeat(20)));
+assert.notEqual(hex(vk1.sk), hex(vkOtherChain.sk));
+const vkOtherVer = await deriveViewKey(w, dom, 2);
+assert.notEqual(hex(vk1.sk), hex(vkOtherVer.sk));
+const ctVk = eciesEncrypt(vk1.pk, new TextEncoder().encode("cross-browser secret"));
+assert.equal(new TextDecoder().decode(eciesDecrypt(vk2.sk, ctVk)), "cross-browser secret");
 console.log("JS vectors OK");

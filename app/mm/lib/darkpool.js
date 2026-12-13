@@ -4,9 +4,10 @@ import { hkdf } from "@noble/hashes/hkdf";
 import { sha256 } from "@noble/hashes/sha256";
 import { chacha20poly1305 } from "@noble/ciphers/chacha";
 import { randomBytes } from "@noble/hashes/utils";
-import { TypedDataEncoder, AbiCoder, keccak256, getBytes, hexlify, recoverAddress, toUtf8Bytes, concat, Wallet } from "ethers";
+import { TypedDataEncoder, AbiCoder, keccak256, getBytes, hexlify, recoverAddress, toUtf8Bytes, concat, Wallet, Signature } from "ethers";
 
 const INFO = new TextEncoder().encode("darkpool-ecies-v1");
+const VIEWKEY_INFO = new TextEncoder().encode("darkpool-viewkey-v1");
 const unhex = (h) => getBytes(h.startsWith("0x") ? h : "0x" + h);
 const hex = (b) => Buffer_hex(b);
 function Buffer_hex(b) { return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join(""); }
@@ -21,6 +22,7 @@ export const TYPES = {
   Query: [{ name: "trader", type: "address" }, { name: "nonce", type: "uint256" }],
   Authorize: [{ name: "trader", type: "address" }, { name: "session", type: "address" }, { name: "expiry", type: "uint256" }],
   Revoke: [{ name: "trader", type: "address" }, { name: "session", type: "address" }, { name: "nonce", type: "uint256" }],
+  ViewKey: [{ name: "trader", type: "address" }, { name: "version", type: "uint256" }],
 };
 
 export const domain = (chainId, vault) => ({ name: "DarkPoolPerp", version: "1", chainId: Number(chainId), verifyingContract: vault });
@@ -105,6 +107,19 @@ export async function authorizeSession(walletSigner, dom, sessionAddr, expiry) {
   const trader = await walletSigner.getAddress();
   const sig = await walletSigner.signTypedData(dom, { Authorize: TYPES.Authorize }, { trader, session: sessionAddr, expiry });
   return { session: sessionAddr, expiry, sig };
+}
+
+/** Deterministically derive the trader's X25519 view/reply keypair from a fixed EIP-712 wallet signature (RFC 6979).
+ * Bound to (chainId, vault, trader, version), so switching browsers or clearing cache recovers the exact same key. */
+export async function deriveViewKey(walletSigner, dom, version = 1) {
+  const trader = await walletSigner.getAddress();
+  const msg = { trader, version };
+  const sig = await walletSigner.signTypedData(dom, { ViewKey: TYPES.ViewKey }, msg);
+  const canon = Signature.from(sig).serialized;
+  const digest = TypedDataEncoder.hash(dom, { ViewKey: TYPES.ViewKey }, msg);
+  if (recoverAddress(digest, canon).toLowerCase() !== trader.toLowerCase()) throw new Error("view key signature mismatch");
+  const sk = hkdf(sha256, unhex(canon), undefined, VIEWKEY_INFO, 32);
+  return { sk, pk: x25519.getPublicKey(sk) };
 }
 
 /** Decrypt a mailbox item; verifies the enclave signature against the expected signer address. */

@@ -99,6 +99,7 @@ function act(id, busy, fail, fn) {
     const ctx = { step(body, o = {}) { t.update("info", busy + "...", body, { spin: true, ...o }); if (o.label) b.querySelector(".lbl").textContent = o.label; } };
     try {
       if (!NO_WALLET.has(id) && !session) throw new UserErr("Connect your wallet first.");
+      if (SIGNS.has(id) && !hasDerivedViewKey()) await ensureViewKey(ctx);
       if (SIGNS.has(id) && !sessionLive()) await authorize(ctx);
       const r = (await fn(ctx)) || {};
       const res = typeof r === "string" ? { title: r } : r;
@@ -113,10 +114,24 @@ function act(id, busy, fail, fn) {
 }
 const waitTx = (tx) => Promise.race([tx.wait(), new Promise((_, rj) => setTimeout(() => rj(new UserErr("Still pending after 150 s. Check the transaction in the block explorer, then try again.")), 150000))]);
 
-// ---------- session ----------
+// ---------- session & deterministic view key ----------
 const SESSION_TTL = 24 * 3600;
 const sessKey = () => `dp-sess-${cfg.chainId}-${cfg.vault}-${addr}`.toLowerCase();
+const viewKeyStore = () => `dp-viewkey-v1-${cfg.chainId}-${cfg.vault}-${addr}`.toLowerCase();
+const hasDerivedViewKey = () => !!session && !!localStorage.getItem(viewKeyStore());
 const sessionLive = () => session && session.sess && session.auth.expiry > Date.now() / 1000 + 60;
+
+async function ensureViewKey(ctx) {
+  if (hasDerivedViewKey()) return;
+  if (ctx) ctx.step("Confirm the view-key signature in your wallet (recovers your history on any browser)");
+  const kp = await DP.deriveViewKey(signer, session.dom);
+  localStorage.setItem(viewKeyStore(), Array.from(kp.sk, (b) => b.toString(16).padStart(2, "0")).join(""));
+  session.reply = kp;
+  session.after = 0;
+  shownIdx.clear(); seen.clear();
+  scannedFor = ""; scanned.clear(); chainEvents = [];
+  log("view key derived deterministically from your wallet (recoverable across browsers/devices)", "ok");
+}
 
 function renderSession() {
   const live = sessionLive();
@@ -184,11 +199,11 @@ async function init(interactive) {
   // account() polls the mailbox too; without this, a fill that arrives during a query is never shown or marked
   const poll = session.poll.bind(session);
   session.poll = async () => { const evs = await poll(); evs.forEach(showEvent); return evs; };
-  // the X25519 reply key survives reloads so the mailbox replays into readable receipts
-  const rk = `dp-reply-${cfg.chainId}-${cfg.vault}-${addr}`.toLowerCase();
-  const saved = localStorage.getItem(rk);
+  // Load deterministically derived X25519 view key (falls back to legacy random key until interactive Connect derives it)
+  const derived = localStorage.getItem(viewKeyStore());
+  const legacy = localStorage.getItem(`dp-reply-${cfg.chainId}-${cfg.vault}-${addr}`.toLowerCase());
+  const saved = derived || legacy;
   if (saved) { const sk = unhex(saved); session.reply = { sk, pk: pkOf(sk) }; }
-  else localStorage.setItem(rk, Array.from(session.reply.sk, (b) => b.toString(16).padStart(2, "0")).join(""));
   loadSession();
   $("net").textContent = "chain " + cfg.chainId; $("who").textContent = addr;
   try { myFills = JSON.parse(localStorage.getItem(fillKey()) || "[]"); } catch { myFills = []; }
@@ -281,6 +296,7 @@ async function cancelOne(hash, btn) {
   const t = toast("info", "Cancelling order...", "", { spin: true });
   try {
     if (!session) throw new UserErr("Connect your wallet first.");
+    if (!hasDerivedViewKey()) await ensureViewKey();
     if (!sessionLive()) await authorize();
     await session.cancel(hash);
     await new Promise((r) => setTimeout(r, 1500)); await session.poll(); await refreshAccount().catch(() => {});
@@ -573,7 +589,9 @@ const handlers = {
   connect: act("connect", "Connecting", "Connect failed", async (ctx) => {
     localStorage.removeItem("dp-disconnected"); ctx.step("Waiting for your wallet");
     await init(true);
+    await ensureViewKey(ctx);
     if (!sessionLive()) await authorize(ctx);
+    scanChainEvents().catch(() => {});
     refreshAccount().catch(() => {});
     return { title: "Wallet connected", body: short(addr) };
   }),
