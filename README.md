@@ -35,7 +35,7 @@ Anyone can verify the enclave: its attestation document is signed by the AWS Nit
 | **Private data on chain** | Every `settleBatch` carries the batch blob in calldata, each entry tagged with a per-batch ECDH tag that only the trader and the enclave can compute. The page reads it from chain, not from the host. |
 | **Self-verified balances** | Merkle proof of your own leaf against `Vault.stateRoot`, computed in the browser. |
 | **Recoverable view key** | Derived from a fixed EIP-712 `ViewKey` wallet signature, so another browser or device recovers the same history. |
-| **Keys bound to the image** | The enclave's keys come from a master secret that AWS KMS releases only to an attested enclave with an allowlisted PCR0. Neither the parent instance nor account administrators can read it. |
+| **Keys bound to the image** | The enclave's keys come from a master secret that AWS KMS releases only to an attested enclave with an allowlisted PCR0. Neither the parent instance nor account administrators can read it (as long as the host does not substitute its own KMS key, see [SR-16](docs/SECURITY-REVIEW.md)). |
 | **Restart without losing the book** | At every batch the enclave seals its state and the host stores it in S3 before settlement; after a restart or instance replacement the enclave restores it and checks it against the on-chain root. |
 | **Private liquidation** | 10x isolated margin, liquidation at 5% maintenance margin into the book, insurance account and socialized loss, all inside the enclave. |
 
@@ -97,14 +97,14 @@ cd app
 docker run --rm -v "$PWD:/w" -w /w/contracts --entrypoint forge ghcr.io/foundry-rs/foundry:latest build
 (cd scripts && npm ci) && NETWORK=opbnb node scripts/deploy-bsc-testnet.js
 
-# 2. stack (about 6 minutes)
+# 2. stack (about 6 minutes). PCR0 comes from your own build of this commit, see docs/DEPLOY.md
 cd ../infra
 set -a; . ../app/.run/addresses-opbnb.env; set +a
-AWS_PROFILE=<profile> ALLOWED_CIDR=<cidr> CERTIFICATE_ARN=<arn> DOMAIN_NAME=<host> INSURANCE_ADDRESS=$OWNER ./deploy.sh
+PCR0=<PCR0 of your own build>
+AWS_PROFILE=<profile> ALLOWED_CIDR=<cidr> CERTIFICATE_ARN=<arn> DOMAIN_NAME=<host> INSURANCE_ADDRESS=$OWNER EXPECT_PCR0=$PCR0 ./deploy.sh
 
 # 3. verify the attestation, register the signer, run the scripted user
 cd ../app
-PCR0=$(aws ssm get-parameter --name /nitro-darkpool/pcr --query Parameter.Value --output text | jq -r .PCR0)
 NETWORK=opbnb HOST_URL=https://<host> EXPECT_PCR0=$PCR0 ./scripts/e2e-remote.sh
 ```
 
@@ -168,8 +168,9 @@ It checks the COSE_Sign1 ES384 signature, the certificate chain to the pinned AW
 
 Before you run this beyond a demo account:
 
-- **Who can change the KMS key policy decides which images get the keys.** `deploy.sh` appends new PCR0 values automatically, and account root administers the key. Restrict who can deploy, and review every PCR0 you allowlist.
+- **Who can change the KMS key policy decides which images get the keys.** `deploy.sh` allowlists a new PCR0 only when it equals `EXPECT_PCR0` from your own build (or when you set `TRUST_INSTANCE_PCR0=1`), and account root administers the key. Restrict who can deploy, and review every PCR0 you allowlist.
 - **The Registry owner is a single key.** It can register any signer. For anything beyond a testnet, put registration behind a multisig or on-chain attestation verification.
+- **The host can still steal in this demo.** Forwarded deposits are not bound on chain, the index price is not verified, and the host chooses the KMS key in `kms_init`. [docs/SECURITY-REVIEW.md](docs/SECURITY-REVIEW.md) describes each one and its fix.
 - **Access is an IP allowlist, not identity.** WAF and the security group admit `ALLOWED_CIDR` only. Keep it narrow; do not open `0.0.0.0/0` (the stack rejects it).
 - **Keys on the instance.** The relayer and market-maker keys are in Secrets Manager and in mode 0600 env files on the instance; they pay gas and quote liquidity and cannot sign batches. Use dedicated test keys with small balances.
 - **Third-party price.** The index price comes from a public Binance endpoint through the host. A production system needs an oracle the enclave verifies.
@@ -181,6 +182,7 @@ Before you run this beyond a demo account:
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Components, trust boundaries, order and batch flow, keys, KMS, state persistence, privacy model |
 | [docs/DEPLOY.md](docs/DEPLOY.md) | Deploy, register, verify, operate, destroy; all variables; Node.js pin update |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | Design decisions and the reasons for them |
+| [docs/SECURITY-REVIEW.md](docs/SECURITY-REVIEW.md) | Security review: scanners, fixed findings, open findings with their fixes |
 | [app/CONTRACT.md](app/CONTRACT.md) | Wire protocol, EIP-712 types, batch blob format, test vectors |
 | [CHANGELOG.md](CHANGELOG.md) | Notable changes |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Development workflow and the rules the tests enforce |

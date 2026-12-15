@@ -4,6 +4,7 @@
 # ALLOWED_CIDR (default: /24 around your public IP), BPA_EXCLUSION=true (only where VPC Block Public Access is on),
 # CERTIFICATE_ARN (ACM cert in REGION; enables HTTPS on 443 and 80->443 redirect), DOMAIN_NAME (host name the cert covers, for the Url output),
 # REPLACE_INSTANCE=<token> (force a new instance with unchanged code), PCR0_KEEP (allowlisted PCR0 values kept, default 2),
+# EXPECT_PCR0 (PCR0 of your own build; required to allowlist a new PCR0) or TRUST_INSTANCE_PCR0=1 (accept the instance's PCR0),
 # RPC_URL CHAIN_ID VAULT_ADDRESS REGISTRY_ADDRESS USDT_ADDRESS RELAYER_SECRET_ARN INSURANCE_ADDRESS (optional; the deployer, whose deposit is the insurance fund)
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -28,12 +29,22 @@ deploy() {
 }
 allow="$(aws ssm get-parameter --name "$ALLOW_PARAM" --query Parameter.Value --output text 2>/dev/null || true)"
 deploy "$allow"
-# The instance builds the EIF and publishes its PCR0. A PCR0 not yet in the KMS key policy is appended (newest
-# PCR0_KEEP kept) and the policy is redeployed; the enclave keeps retrying kms_init until it is allowed.
+# The instance builds the EIF and publishes its PCR0, but the instance is untrusted: a compromised one can publish the
+# PCR0 of an image of its choice. A new PCR0 is appended to the KMS key policy (newest PCR0_KEEP kept) only when it
+# equals EXPECT_PCR0 from your own build of the same commit, or when TRUST_INSTANCE_PCR0=1 accepts the instance's value.
+# The enclave keeps retrying kms_init until it is allowed.
 pcr0="$(aws ssm get-parameter --name /nitro-darkpool/pcr --query Parameter.Value --output text | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).PCR0.toLowerCase()))')"
+expect="$(printf '%s' "${EXPECT_PCR0:-}" | tr 'A-F' 'a-f')"; expect="${expect#0x}"
 case ",$allow," in
   *",$pcr0,"*) echo "PCR0 $pcr0 already allowlisted" ;;
   *)
+    if [ -n "$expect" ] && [ "$expect" != "$pcr0" ]; then
+      echo "REFUSED: instance reports PCR0 $pcr0, EXPECT_PCR0 is $expect. Not allowlisting." >&2; exit 1
+    fi
+    if [ -z "$expect" ] && [ "${TRUST_INSTANCE_PCR0:-}" != "1" ]; then
+      echo "Instance reports new PCR0 $pcr0. Not allowlisted: rerun with EXPECT_PCR0=<PCR0 of your own build>," >&2
+      echo "or TRUST_INSTANCE_PCR0=1 to accept the instance's value (see docs/DEPLOY.md)." >&2; exit 1
+    fi
     allow="$(printf '%s\n' ${allow//,/ } "$pcr0" | grep . | tail -n "${PCR0_KEEP:-2}" | paste -sd, -)"
     echo "allowlisting PCR0 $pcr0 -> $allow"
     aws ssm put-parameter --name "$ALLOW_PARAM" --type String --overwrite --value "$allow" >/dev/null

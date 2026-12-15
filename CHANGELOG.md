@@ -4,6 +4,17 @@ Notable changes. Each entry says what changed for a user or operator and how it 
 
 ## [Unreleased]
 
+### Security
+
+Findings and evidence are in [docs/SECURITY-REVIEW.md](docs/SECURITY-REVIEW.md). None of these change the enclave image (PCR0) or the contracts.
+
+- `infra/deploy.sh` no longer allowlists the PCR0 the instance reports by itself. It needs `EXPECT_PCR0` (your own build) or an explicit `TRUST_INSTANCE_PCR0=1`.
+- `register-enclave.js` refuses a real enclave without `EXPECT_PCR0`.
+- The host binds `HOST` (default `127.0.0.1`; EC2 sets `0.0.0.0`) and sends CSP, `X-Frame-Options`, `nosniff` and `Referrer-Policy`. `/api/config` and error messages no longer reveal an `RPC_URL` that carries a path, query or credentials. The static file check no longer matches sibling directories.
+- The frontend escapes host-supplied strings before they reach `innerHTML`.
+- Stack: IMDS hop limit 1, the ALB drops invalid header fields, KMS key rotation is on, `aws-cdk-lib` 2.279.0. A deploy replaces the instance (new app hash); the signer stays the same.
+- `e2e-local.sh` publishes anvil on `127.0.0.1` only. `verify-attestation.js` compares PCR0 case-insensitively.
+
 ### Documentation
 
 - README restructured: what it is, screenshot, key mechanisms, architecture, run, deploy, limits, security considerations.

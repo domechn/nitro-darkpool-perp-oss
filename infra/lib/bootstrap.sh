@@ -50,6 +50,7 @@ RELAYER_KEY="$(aws secretsmanager get-secret-value --secret-id "__SECRET_ID__" -
 RELAYER_KEY="${RELAYER_KEY#0x}"
 cat > /etc/darkpool/host.env <<EOF
 PORT=8080
+HOST=0.0.0.0
 ENCLAVE_ADDR=127.0.0.1:5005
 RPC_URL=__RPC_URL__
 CHAIN_ID=__CHAIN_ID__

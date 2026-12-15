@@ -16,8 +16,10 @@ const MAX_LEV = 10n; // isolated margin, fixed 10x (see enclave engine.go)
 const api = async (p, o) => { const r = await fetch(p, o); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || r.statusText); return j; };
 const log = (m, cls = "") => { const d = document.createElement("div"); d.className = cls; d.textContent = new Date().toLocaleTimeString() + "  " + m; $("log").prepend(d); while ($("log").children.length > 500) $("log").lastChild.remove(); limitRows($("log"), "log"); };
 const EXPLORER = { 97: "https://testnet.bscscan.com", 5611: "https://testnet.opbnbscan.com" };
+// Host and RPC strings are untrusted: escape them before they reach innerHTML.
+const esc = (v) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const txUrl = (h) => (cfg && EXPLORER[cfg.chainId] ? `${EXPLORER[cfg.chainId]}/tx/${h}` : null);
-const explorer = (tx, id) => (txUrl(tx) ? `<a target="_blank" rel="noopener" href="${txUrl(tx)}">${tx.slice(0, 14)}...</a>` : `<a target="_blank" href="/api/batch/${id}/blob" title="${tx}">${tx.slice(0, 14)}...</a>`);
+const explorer = (tx, id) => (txUrl(tx) ? `<a target="_blank" rel="noopener" href="${esc(txUrl(tx))}">${esc(tx.slice(0, 14))}...</a>` : `<a target="_blank" href="/api/batch/${esc(id)}/blob" title="${esc(tx)}">${esc(tx.slice(0, 14))}...</a>`);
 
 // ---------- readable errors ----------
 function human(e) {
@@ -224,12 +226,12 @@ async function tick() {
     validate(); // keep the order preview in step with the price used to convert
     if (usdt) { walRaw = await usdt.balanceOf(addr); $("walBal").textContent = fmtUsd(walRaw); }
     const b = await api("/api/bands"); const p = JSON.parse(b.payload);
-    const pill = (v) => `<span class="pill ${v}">${v}</span>`;
+    const pill = (v) => `<span class="pill ${esc(v)}">${esc(v)}</span>`;
     const sigOk = verifySigned(b, cfg.signer);
     $("bands").innerHTML = `bids &nbsp;+-0.1% ${pill(p.bid.p10)} &nbsp;+-0.5% ${pill(p.bid.p50)}<br>asks &nbsp;+-0.1% ${pill(p.ask.p10)} &nbsp;+-0.5% ${pill(p.ask.p50)}<br><span class="${sigOk ? "ok" : "bad"}">enclave signature ${sigOk ? "valid" : "INVALID"}</span>`;
     lastBatches = (await api("/api/batches")).batches;
     $("batches").innerHTML = lastBatches.length ? "<tr><th>#</th><th>tx</th><th>new root</th><th>deposits</th><th>withdrawals</th></tr>" +
-      lastBatches.map((x) => `<tr><td>${x.batchId}</td><td>${x.tx ? explorer(x.tx, x.batchId) : "pending"}</td><td class="mono">${x.newRoot.slice(0, 18)}...</td><td>${x.depositsProcessed}</td><td>${x.withdrawals.length}</td></tr>`).join("") : "";
+      lastBatches.map((x) => `<tr><td>${esc(x.batchId)}</td><td>${x.tx ? explorer(x.tx, x.batchId) : "pending"}</td><td class="mono">${esc(x.newRoot.slice(0, 18))}...</td><td>${esc(x.depositsProcessed)}</td><td>${esc(x.withdrawals.length)}</td></tr>`).join("") : "";
     limitRows($("batches"), "batches");
     checkWithdrawPaid();
     if (session) { await session.poll(); liveToasts = true; }
@@ -255,7 +257,7 @@ function renderAccount(a) {
   const c = a.committed;
   el.innerHTML = `<tr><td>balance</td><td class="r num">${fmtUsd(a.balance)} USDT</td></tr>
     <tr><td>equity / available</td><td class="r num">${fmtUsd(a.equity)} / ${fmtUsd(a.available)}</td></tr>
-    <tr><td>committed in batch</td><td class="r num">${c ? c.batchId + " (root " + c.root.slice(0, 14) + "...)" : "none yet"}</td></tr>` +
+    <tr><td>committed in batch</td><td class="r num">${c ? esc(c.batchId) + " (root " + esc(c.root.slice(0, 14)) + "...)" : "none yet"}</td></tr>` +
     (BigInt(a.balance) === 0n && BigInt(a.pos) === 0n ? `<tr><td colspan="2" class="mut">No funds in the Vault yet. Get test funds, then deposit.</td></tr>` : "");
   $("vaultBal").textContent = fmtUsd(a.available) + " USDT";
   drawLiqLine(liqPrice(a.balance, a.pos, a.entry));
@@ -683,7 +685,7 @@ const handlers = {
     const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
     const a = await api("/api/attestation?nonce=" + nonce);
     $("attOut").innerHTML = (a.mock ? `<div class="warn">MOCK attestation: the enclave runs with --dev. No Nitro signature exists.</div>` : "") +
-      `PCR0: ${a.pcr0_hex}<br>signer: ${a.signer_address}<br>enc pubkey: ${a.enc_pubkey_hex}<br>nonce: ${nonce}<br>document: ${a.doc_b64.length} bytes (base64)<br>` +
+      `PCR0: ${esc(a.pcr0_hex)}<br>signer: ${esc(a.signer_address)}<br>enc pubkey: ${esc(a.enc_pubkey_hex)}<br>nonce: ${nonce}<br>document: ${esc(a.doc_b64.length)} bytes (base64)<br>` +
       (a.mock ? "" : `<span class="ok">REAL Nitro attestation (mock:false), NSM document from /dev/nsm</span><br>`) + `<span class="mut">full COSE chain verified by script:</span><br>node scripts/verify-attestation.js --host ${location.origin}`;
     return a.mock ? { kind: "warn", title: "Mock attestation", body: "The enclave runs in --dev mode." } : "Attestation fetched";
   }),
@@ -696,11 +698,11 @@ const handlers = {
     const rootOk = root.toLowerCase() === c.root.toLowerCase();
     const proofOk = verifyProof(leaf, c.proof, root);
     if (!rootOk) { // the enclave already built this batch but the relayer's tx is not mined yet
-      $("verifyOut").innerHTML = `leaf recomputed locally: <span class="${leafOk ? "ok" : "bad"}">${leafOk}</span><br><span class="mut">batch ${c.batchId} pending on chain (Vault.stateRoot is still ${root.slice(0, 18)}...), retry in ~10 s</span>`;
+      $("verifyOut").innerHTML = `leaf recomputed locally: <span class="${leafOk ? "ok" : "bad"}">${leafOk}</span><br><span class="mut">batch ${esc(c.batchId)} pending on chain (Vault.stateRoot is still ${root.slice(0, 18)}...), retry in ~10 s</span>`;
       return { kind: "warn", title: "Batch not on chain yet", body: `Batch ${c.batchId} is pending. Retry in ~10 s.` };
     }
     verifiedBatch = c.batchId; renderAccount(a);
-    $("verifyOut").innerHTML = `<b>Verified: batch ${c.batchId}</b> (latest batch that changed your account)<br>leaf recomputed locally: <span class="${leafOk ? "ok" : "bad"}">${leafOk}</span><br>enclave root equals Vault.stateRoot: <span class="${rootOk ? "ok" : "bad"}">${rootOk}</span> (${root.slice(0, 18)}...)<br>Merkle proof against on-chain root: <span class="${proofOk ? "ok" : "bad"}">${proofOk}</span><br>batch ${c.batchId}: balance ${fmtUsd(c.balance)}, position ${fmtBtc(c.pos)}`;
+    $("verifyOut").innerHTML = `<b>Verified: batch ${esc(c.batchId)}</b> (latest batch that changed your account)<br>leaf recomputed locally: <span class="${leafOk ? "ok" : "bad"}">${leafOk}</span><br>enclave root equals Vault.stateRoot: <span class="${rootOk ? "ok" : "bad"}">${rootOk}</span> (${root.slice(0, 18)}...)<br>Merkle proof against on-chain root: <span class="${proofOk ? "ok" : "bad"}">${proofOk}</span><br>batch ${esc(c.batchId)}: balance ${fmtUsd(c.balance)}, position ${fmtBtc(c.pos)}`;
     // my account entry is in the last batch in which my account changed (later batches may only carry other accounts or events)
     let oc = null, mine = null, inBatch = null;
     for (const b of lastBatches.filter((x) => x.tx && Number(x.batchId) <= Number(c.batchId)).sort((x, y) => Number(y.batchId) - Number(x.batchId)).slice(0, 30)) {
@@ -712,11 +714,11 @@ const handlers = {
     if (!oc) $("verifyOut").innerHTML += `<br><span class="mut">no account entry for this browser's key in the recent settleBatch calldata yet (retry in ~15 s)</span>`;
     else {
       const entryOk = leafHash(addr, BigInt(mine.balance), BigInt(mine.pos), BigInt(mine.entry), mine.salt).toLowerCase() === c.leaf.toLowerCase();
-      $("verifyOut").innerHTML += `<br>blob of batch ${inBatch} read from settleBatch calldata (${oc.blob.length} bytes), keccak equals on-chain blobHash: <span class="${oc.hashOk ? "ok" : "bad"}">${oc.hashOk}</span>` +
+      $("verifyOut").innerHTML += `<br>blob of batch ${esc(inBatch)} read from settleBatch calldata (${oc.blob.length} bytes), keccak equals on-chain blobHash: <span class="${oc.hashOk ? "ok" : "bad"}">${oc.hashOk}</span>` +
         `<br>my account entry found by my tag, decrypted, leaf recomputed: <span class="${entryOk ? "ok" : "bad"}">${entryOk}</span>`;
       await scanChainEvents();
       const evB = chainEvents.filter((e) => e.batchId === c.batchId).length, all = chainEvents.length, bs = new Set(chainEvents.map((e) => e.batchId)).size;
-      $("verifyOut").innerHTML += `<br>my order events on chain: ${all} decrypted from ${bs} batch(es) of calldata${evB ? `, ${evB} in batch ${c.batchId}` : ""}`;
+      $("verifyOut").innerHTML += `<br>my order events on chain: ${all} decrypted from ${bs} batch(es) of calldata${evB ? `, ${evB} in batch ${esc(c.batchId)}` : ""}`;
     }
     return leafOk && proofOk ? { title: "Balance verified", body: `Merkle proof matches the on-chain root (batch ${c.batchId}).` } : { kind: "err", title: "Verification FAILED", body: "Your balance does not match the on-chain root." };
   }),

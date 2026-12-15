@@ -124,6 +124,7 @@ export class NitroDarkpoolStack extends cdk.Stack {
       : [];
     const msKey = new kms.Key(this, 'MasterSecretKey', {
       description: 'Seals the darkpool enclave master secret (Nitro attestation required)',
+      enableKeyRotation: true, // old key material stays available, so the stored CiphertextBlob still decrypts
       pendingWindow: cdk.Duration.days(7),
       removalPolicy: cdk.RemovalPolicy.DESTROY,
       policy: new iam.PolicyDocument({
@@ -165,7 +166,8 @@ export class NitroDarkpoolStack extends cdk.Stack {
     if (bpa) instance.node.addDependency(bpa);
     const cfn = instance.node.defaultChild as ec2.CfnInstance;
     cfn.enclaveOptions = { enabled: true };
-    cfn.addPropertyOverride('MetadataOptions', { HttpTokens: 'required', HttpPutResponseHopLimit: 2, HttpEndpoint: 'enabled' });
+    // Hop limit 1: containers on the instance (the docker build of the enclave image) cannot reach the role credentials.
+    cfn.addPropertyOverride('MetadataOptions', { HttpTokens: 'required', HttpPutResponseHopLimit: 1, HttpEndpoint: 'enabled' });
     cfn.cfnOptions.creationPolicy = { resourceSignal: { count: 1, timeout: 'PT40M' } };
 
     const vars: Record<string, string> = {
@@ -192,7 +194,7 @@ export class NitroDarkpoolStack extends cdk.Stack {
     for (const [k, v] of Object.entries(vars)) rendered = rendered.split(`__${k}__`).join(v);
     instance.userData.addCommands(rendered);
 
-    const alb = new elbv2.ApplicationLoadBalancer(this, 'Alb', { vpc, internetFacing: true, securityGroup: albSg });
+    const alb = new elbv2.ApplicationLoadBalancer(this, 'Alb', { vpc, internetFacing: true, securityGroup: albSg, dropInvalidHeaderFields: true });
     const targetProps: elbv2.AddApplicationTargetsProps = {
       port: 8080,
       protocol: elbv2.ApplicationProtocol.HTTP,

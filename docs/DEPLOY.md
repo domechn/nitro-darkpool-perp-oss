@@ -50,10 +50,21 @@ AWS_PROFILE=<profile> REGION=ap-northeast-1 \
 ALLOWED_CIDR=<your egress CIDR>[,<cidr>] \
 CERTIFICATE_ARN=<ACM certificate ARN> DOMAIN_NAME=<host name on the certificate> \
 INSURANCE_ADDRESS=$OWNER \
+EXPECT_PCR0=<PCR0 of your own build> \
 ./deploy.sh                 # about 6 minutes
 ```
 
-`deploy.sh` runs `npm ci` and `cdk deploy`. The instance builds the enclave image (EIF) at boot and writes its PCR values to SSM `/nitro-darkpool/pcr`. If that PCR0 is not yet in the KMS key policy, `deploy.sh` appends it to SSM `/nitro-darkpool/pcr0-allow` (keeping the newest `PCR0_KEEP`) and deploys again. The enclave keeps retrying KMS until it is allowed; `/health` reports `"keys":"ready"` once it has its master secret.
+`deploy.sh` runs `npm ci` and `cdk deploy`. The instance builds the enclave image (EIF) at boot and writes its PCR values to SSM `/nitro-darkpool/pcr`. If that PCR0 is not yet in the KMS key policy, `deploy.sh` compares it with `EXPECT_PCR0`. If they match, it appends the PCR0 to SSM `/nitro-darkpool/pcr0-allow` (keeping the newest `PCR0_KEEP`) and deploys again. If they differ, it stops without allowlisting anything. The enclave keeps retrying KMS until it is allowed; `/health` reports `"keys":"ready"` once it has its master secret.
+
+The instance is untrusted, so the PCR0 it reports is not evidence on its own: a compromised instance can report the PCR0 of any image. Build the image yourself from the same commit on a linux/amd64 machine with Docker and `nitro-cli` (any Nitro Enclaves-enabled EC2 instance you control works):
+
+```bash
+cd app
+docker build -t darkpool-enclave:latest enclave/
+nitro-cli build-enclave --docker-uri darkpool-enclave:latest --output-file /tmp/e.eif | jq -r .Measurements.PCR0
+```
+
+The build is reproducible, so the result must equal the instance's value. If you cannot build it, `TRUST_INSTANCE_PCR0=1` makes `deploy.sh` accept the instance's PCR0. That is a trust shortcut: you then trust the freshly created instance at the time of the deploy.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -70,6 +81,8 @@ INSURANCE_ADDRESS=$OWNER \
 | `RELAYER_SECRET_ARN` | generated | Reuse an existing Secrets Manager secret as the relayer key. |
 | `REPLACE_INSTANCE` | none | Any new token forces a new instance with unchanged code. |
 | `PCR0_KEEP` | `2` | How many PCR0 values the KMS key policy keeps allowlisted. |
+| `EXPECT_PCR0` | none | PCR0 of your own build. Required before `deploy.sh` allowlists a new PCR0. |
+| `TRUST_INSTANCE_PCR0` | none | `1` accepts the PCR0 the instance reports when `EXPECT_PCR0` is not set (trust shortcut). |
 | `APP_DIR` | `../app` | App directory shipped to the instance (`stub` for the stub app). |
 | `BPA_EXCLUSION` | `false` | `true` only in a Region where VPC Block Public Access blocks the instance's internet access. |
 
@@ -83,12 +96,12 @@ The first deploy (and any deploy after the master secret was destroyed) produces
 
 ```bash
 cd app
-PCR0=$(aws ssm get-parameter --name /nitro-darkpool/pcr --region ap-northeast-1 \
-        --query Parameter.Value --output text | jq -r .PCR0)
-NETWORK=opbnb HOST_URL=https://<domain> EXPECT_PCR0=$PCR0 ./scripts/e2e-remote.sh
+NETWORK=opbnb HOST_URL=https://<domain> EXPECT_PCR0=<PCR0 of your own build> ./scripts/e2e-remote.sh
 ```
 
-`e2e-remote.sh` waits for `"keys":"ready"`, calls `Vault.resetEpoch()` if the host waits for it, verifies the real attestation against the pinned AWS Nitro root and `EXPECT_PCR0`, registers the signer if it is new, then runs the scripted user (faucet, deposit, bands, RFQ, order, cancel, fill, Merkle proof, close, withdraw). Exit 0 means pass.
+`e2e-remote.sh` waits for `"keys":"ready"`, calls `Vault.resetEpoch()` if the host waits for it, verifies the real attestation against the pinned AWS Nitro root and `EXPECT_PCR0`, registers the signer if it is new, then runs the scripted user (faucet, deposit, bands, RFQ, order, cancel, fill, Merkle proof, close, withdraw). Exit 0 means pass. `register-enclave.js` refuses a real enclave without `EXPECT_PCR0`.
+
+Only a fresh deploy (or a destroyed master secret) gives a new signer. If the signer changes on an existing deployment, find out why before you register it: a host that points `kms_init` at a KMS key it controls also produces a new signer whose key it knows ([SR-16](SECURITY-REVIEW.md)).
 
 ## 5. Verify the attestation yourself
 
@@ -99,14 +112,14 @@ node verify-attestation.js --host https://<domain> --pcr0 <PCR0>
 
 It checks the COSE_Sign1 ES384 signature, the certificate chain to the pinned AWS Nitro root CA (`app/scripts/aws-nitro-root-g1.pem`, SHA-256 fingerprint checked), PCR0, the nonce echo, and that the signer and encryption keys in the document match what the host reports. Then confirm the signer on chain: `EnclaveRegistry.isEnclave(signer)`, or `node scripts/list-enclaves.js` with the env file loaded.
 
-To reproduce PCR0 independently, build the image from the same commit with `docker build -t darkpool-enclave:latest enclave/` (linux/amd64) and `nitro-cli build-enclave`, and compare.
+To reproduce PCR0 independently, build the image as in [step 3](#3-deploy-the-stack) and compare.
 
 ## Operating the deployment
 
 | Event | What happens | What to do |
 |---|---|---|
 | Enclave or host restart | Same signer (master secret from SSM + KMS). State is restored from the snapshot of the last settled batch. | Nothing. Up to about 15 s of events after that batch are lost. |
-| App code change | New PCR0. `deploy.sh` allowlists it and replaces the instance; the signer stays the same because the master secret is the same. | Nothing on chain. Check `/health`. |
+| App code change | New PCR0. With `EXPECT_PCR0` set to your build of the new code, `deploy.sh` allowlists it and replaces the instance; the signer stays the same because the master secret is the same. | Nothing on chain. Check `/health`. |
 | `ALLOWED_CIDR` change only | Not part of the instance hash, so the security group and WAF IP set update in place. | Re-run `deploy.sh` with the new list and all other variables unchanged. |
 | `/health` shows `awaitingReset` | No valid snapshot for the on-chain root (for example after a destroy). | `node scripts/reset-epoch.js` (testnet only) or re-run `e2e-remote.sh`. Deposits are replayed; trading PnL is not reconciled. |
 | `/api/config` answers 503 | The enclave has no keys: its PCR0 is not allowlisted or KMS is unreachable. | Re-run `deploy.sh`; read `/var/log/darkpool-bootstrap.log` and the `darkpool-enclave` unit journal through SSM Session Manager. |
@@ -133,7 +146,7 @@ This removes the stack, empties and deletes the snapshot bucket, schedules the K
 
 ```bash
 cd infra
-APP_DIR=stub ALLOWED_CIDR=<cidr> ./deploy.sh
+APP_DIR=stub ALLOWED_CIDR=<cidr> TRUST_INSTANCE_PCR0=1 ./deploy.sh   # shortcut: destroy this stack before you deploy the real app
 verify/check.sh    # fetches /api/attestation through the ALB and verifies it against the build PCR0 in SSM
 ```
 

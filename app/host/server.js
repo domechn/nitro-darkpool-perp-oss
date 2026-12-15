@@ -11,6 +11,7 @@ import { createKlines, backfillFromBinance, INTERVALS } from "./klines.js";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const env = process.env;
 const PORT = Number(env.PORT || 8080);
+const HOST = env.HOST || "127.0.0.1"; // the EC2 unit sets 0.0.0.0; its security group admits only the ALB
 const ENCLAVE_ADDR = env.ENCLAVE_ADDR || "127.0.0.1:5005";
 const RPC_URL = env.RPC_URL || "http://127.0.0.1:8545";
 const CHAIN_ID = Number(env.CHAIN_ID || 31337);
@@ -23,6 +24,10 @@ const INSURANCE = env.INSURANCE_ADDRESS || null; // account holding the insuranc
 const START_BLOCK = env.START_BLOCK ? Number(env.START_BLOCK) : null;
 const INDEX_MODE = env.INDEX_MODE || "binance"; // binance | fixed
 const FRONTEND = path.resolve(env.FRONTEND_DIR || path.join(__dirname, "..", "frontend"));
+// Provider URLs often carry an API key in the path or query: never send them to browsers or echo them in errors.
+const rpcIsPlain = (() => { try { const u = new URL(RPC_URL); return !u.username && !u.password && !u.search && (u.pathname === "/" || u.pathname === ""); } catch { return false; } })();
+const PUBLIC_RPC_URL = rpcIsPlain ? RPC_URL : null;
+const redact = (s) => String(s).split(RPC_URL).join("<rpc>");
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 const ec = (m, p) => enclaveCall(ENCLAVE_ADDR, m, p);
 
@@ -70,7 +75,7 @@ async function faucet(addr) {
 }
 
 const state = { index: null, indexSrc: null, deposits: new Map(), nextDeposit: 0, batches: new Map(), blobs: new Map(), snapSaved: new Set(), lastBlock: null, enclaveUp: false, errors: [] };
-const note = (e) => { state.errors.push(`${new Date().toISOString()} ${e}`); state.errors = state.errors.slice(-20); log("ERR", e); };
+const note = (e) => { e = redact(e); state.errors.push(`${new Date().toISOString()} ${e}`); state.errors = state.errors.slice(-20); log("ERR", e); };
 
 // Index-price candles (mark/index, not trades: the pool has no public tape). History from Binance REST at boot.
 const klines = createKlines();
@@ -255,7 +260,12 @@ async function batchLoop() {
 }
 
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml" };
-const send = (res, code, body, type = "application/json") => { res.writeHead(code, { "content-type": type, "cache-control": "no-store" }); res.end(typeof body === "string" || Buffer.isBuffer(body) ? body : JSON.stringify(body)); };
+// The page holds a session key and asks the wallet for signatures: no framing, no third-party script, no MIME sniffing.
+const SEC_HEADERS = {
+  "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+  "x-content-type-options": "nosniff", "x-frame-options": "DENY", "referrer-policy": "no-referrer",
+};
+const send = (res, code, body, type = "application/json") => { res.writeHead(code, { "content-type": type, "cache-control": "no-store", ...SEC_HEADERS }); res.end(typeof body === "string" || Buffer.isBuffer(body) ? body : JSON.stringify(body)); };
 const readBody = (req) => new Promise((resolve, reject) => {
   let n = 0; const ch = [];
   req.on("data", (d) => { n += d.length; if (n > 65536) { reject(new Error("body too large")); req.destroy(); } else ch.push(d); });
@@ -269,7 +279,7 @@ const server = http.createServer(async (req, res) => {
     if (u.pathname === "/api/config") {
       const info = await ec("info");
       if (info.keys_ready === false) return send(res, 503, { error: "enclave keys not initialized", keys: state.keys });
-      return send(res, 200, { chainId: CHAIN_ID, rpcUrl: RPC_URL, vault: VAULT, registry: REGISTRY, usdt: USDT, relayer: relayerAddr, signer: info.signer_address, encPubkey: info.enc_pubkey_hex, mock: info.mock, indexSource: state.indexSrc, minSizeE8: info.min_size_e8, mmrBp: info.mmr_bp, liqFeeBp: info.liq_fee_bp, insurance: info.insurance, insuranceBalance: info.insurance_balance, socializedLoss: info.socialized_loss });
+      return send(res, 200, { chainId: CHAIN_ID, rpcUrl: PUBLIC_RPC_URL, vault: VAULT, registry: REGISTRY, usdt: USDT, relayer: relayerAddr, signer: info.signer_address, encPubkey: info.enc_pubkey_hex, mock: info.mock, indexSource: state.indexSrc, minSizeE8: info.min_size_e8, mmrBp: info.mmr_bp, liqFeeBp: info.liq_fee_bp, insurance: info.insurance, insuranceBalance: info.insurance_balance, socializedLoss: info.socialized_loss });
     }
     if (u.pathname === "/api/attestation") {
       const nonce = u.searchParams.get("nonce") || "";
@@ -286,7 +296,7 @@ const server = http.createServer(async (req, res) => {
     if (u.pathname === "/api/faucet" && req.method === "POST") {
       let b; try { b = JSON.parse(await readBody(req)); } catch { return send(res, 400, { error: "bad json" }); }
       if (typeof b.address !== "string" || !ethers.isAddress(b.address)) return send(res, 400, { error: "bad address" });
-      try { return send(res, 200, await faucet(b.address)); } catch (e) { return send(res, e.code === 429 ? 429 : 502, { error: e.shortMessage || e.message }); }
+      try { return send(res, 200, await faucet(b.address)); } catch (e) { return send(res, e.code === 429 ? 429 : 502, { error: redact(e.shortMessage || e.message) }); }
     }
     if (u.pathname === "/api/bands") return send(res, 200, await ec("bands"));
     if (u.pathname === "/api/rfq" && req.method === "POST") return send(res, 200, await ec("rfq", JSON.parse(await readBody(req))));
@@ -303,12 +313,12 @@ const server = http.createServer(async (req, res) => {
       return b ? send(res, 200, { batchId: m[1], blob: b }) : send(res, 404, { error: "unknown batch" });
     }
     let p = path.normalize(path.join(FRONTEND, u.pathname === "/" ? "index.html" : u.pathname));
-    if (!p.startsWith(FRONTEND) || !fs.existsSync(p) || fs.statSync(p).isDirectory()) return send(res, 404, { error: "not found" });
+    if (!p.startsWith(FRONTEND + path.sep) || !fs.existsSync(p) || fs.statSync(p).isDirectory()) return send(res, 404, { error: "not found" });
     return send(res, 200, fs.readFileSync(p), MIME[path.extname(p)] || "application/octet-stream");
-  } catch (e) { return send(res, 502, { error: e.message }); }
+  } catch (e) { return send(res, 502, { error: redact(e.message) }); }
 });
 
-server.listen(PORT, () => log(`host listening on :${PORT} enclave=${ENCLAVE_ADDR} chain=${CHAIN_ID}`));
+server.listen(PORT, HOST, () => log(`host listening on ${HOST}:${PORT} enclave=${ENCLAVE_ADDR} chain=${CHAIN_ID}`));
 await configure();
 // An enclave that restarted behind our back (systemctl restart darkpool-enclave) comes back without keys or config: redo init + restore.
 async function watchdog() {

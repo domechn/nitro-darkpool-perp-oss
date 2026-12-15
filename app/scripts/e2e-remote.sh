@@ -6,6 +6,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${HOST_URL:?}" "${EXPECT_PCR0:?}"
+export EXPECT_PCR0 # register-enclave.js refuses a real enclave without it
 set -a; . ".run/addresses-${NETWORK:-bsc}.env"; set +a
 (cd scripts && npm ci --silent)
 OWNER_KEY=$(node scripts/bsc-prepare.js --get deployer)

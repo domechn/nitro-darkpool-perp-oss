@@ -99,7 +99,7 @@ export async function verifyAttestation({ docB64, nonceHex, rootPem, expectPcr0,
 
   const pcr0 = get("pcrs").get(0)?.toString("hex");
   add("PCR0 is non-zero", !!pcr0 && /[1-9a-f]/.test(pcr0), pcr0);
-  if (expectPcr0) add("PCR0 matches expected", pcr0 === expectPcr0.replace(/^0x/, ""));
+  if (expectPcr0) add("PCR0 matches expected", pcr0 === expectPcr0.toLowerCase().replace(/^0x/, ""));
   if (nonceHex !== undefined) add("nonce echoed", (get("nonce") ?? Buffer.alloc(0)).toString("hex") === nonceHex.replace(/^0x/, ""));
   const pub = get("public_key");
   const signer = pub && pub.length === 65 ? await keccakAddr(pub) : null;

@@ -33,6 +33,7 @@ cd app
 (cd host && npm ci && npm test)       # K-line aggregation
 ./scripts/e2e-local.sh                # full local flow on anvil with the --dev enclave; exit 0 = pass
 (cd ../infra && npm ci && npm run build && npx cdk synth -c appDir=stub -c allowedCidr=127.0.0.1/32 >/dev/null)   # stack type-checks and synthesizes
+bash ../infra/test/deploy-gate.test.sh  # deploy.sh allowlists a new PCR0 only with EXPECT_PCR0 or TRUST_INSTANCE_PCR0=1
 ```
 
 A change to the enclave, the client library or the contracts that you have only tested locally should say so in the pull request: the real Nitro path (attestation from `/dev/nsm`, KMS with a Recipient) runs only on an EC2 instance with Nitro Enclaves.

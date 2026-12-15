@@ -121,7 +121,7 @@ The relayer only pays gas. A trader checks their own state without trusting the 
 2. On every later start (enclave restart or new instance) the enclave sends the stored `CiphertextBlob` to KMS `Decrypt`, again with an attestation as `Recipient`.
 3. TLS and SigV4 end inside the enclave. The parent only relays bytes through `vsock-proxy`, which is allowlisted for the regional KMS endpoint alone. The parent passes the instance role credentials in.
 
-The key policy lets the instance role use the key only with an attestation whose PCR0 (`kms:RecipientAttestation:ImageSha384`) is allowlisted, and denies `Decrypt` without an attestation and every `ReEncrypt*` for all principals. The parent instance, its role and account administrators therefore cannot read the plaintext. Account root still administers the key policy, so whoever can change it (or run `infra/deploy.sh`, which appends new PCR0 values) decides which enclave images receive the secret.
+The key policy lets the instance role use the key only with an attestation whose PCR0 (`kms:RecipientAttestation:ImageSha384`) is allowlisted, and denies `Decrypt` without an attestation and every `ReEncrypt*` for all principals. The parent instance, its role and account administrators therefore cannot read the plaintext. Account root still administers the key policy, so whoever can change it (or run `infra/deploy.sh`, which appends a new PCR0 only when it matches `EXPECT_PCR0`) decides which enclave images receive the secret. One gap remains: the host passes the key id and credentials to `kms_init`, so it can point the enclave at a KMS key it controls and learn the resulting master secret. That shows up as a new signer address, which must not be registered without a reason ([SR-16](SECURITY-REVIEW.md)).
 
 The enclave image builds reproducibly (Go build stage pinned by digest, static binary, `FROM scratch`, all mtimes 0): the same source gives the same PCR0, and a code change gives a new one.
 
@@ -149,8 +149,8 @@ The price chart shows the index price, not trades, because the pool publishes no
 
 These are deliberate simplifications of a demo, not properties of the design:
 
-- The host feeds the index price and the enclave trusts it.
-- The host forwards Vault `Deposit` events; the enclave checks only that the deposit index is sequential, and the Vault checks `depositsProcessed <= depositCount`.
+- The host feeds the index price and the enclave trusts it. A malicious host can therefore force liquidations or inflate a trader's available margin ([SR-15](SECURITY-REVIEW.md)).
+- The host forwards Vault `Deposit` events; the enclave checks only that the deposit index is sequential, and the Vault checks `depositsProcessed <= depositCount`. A malicious host can therefore credit a fake deposit to itself and withdraw other users' funds ([SR-14](SECURITY-REVIEW.md)).
 - The chain does not verify attestations. The owner registers a signer after checking the attestation off-chain with `app/scripts/verify-attestation.js`. The Registry rejects an all-zero PCR0 (debug mode) and the `--dev` mock pattern.
 - The browser displays PCR0 and the signer but does not verify the attestation itself.
 - Fixed 10x isolated margin, 5% maintenance margin, liquidation into the book with an insurance account (the deployer's Vault deposit) and socialized loss; no funding, no cross margin, no auto-deleveraging.

@@ -25,7 +25,7 @@ step "build enclave (Go)"
 step "anvil + deploy"
 docker rm -f dp-anvil >/dev/null 2>&1 || true
 docker network create dp >/dev/null 2>&1 || true
-docker run -d --name dp-anvil --network dp -p 8545:8545 --entrypoint anvil ghcr.io/foundry-rs/foundry:latest --host 0.0.0.0 >/dev/null
+docker run -d --name dp-anvil --network dp -p 127.0.0.1:8545:8545 --entrypoint anvil ghcr.io/foundry-rs/foundry:latest --host 0.0.0.0 >/dev/null
 wait_http_rpc() { for i in $(seq 1 30); do curl -fs -X POST -H 'content-type: application/json' --data '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' http://127.0.0.1:8545 >/dev/null 2>&1 && return 0; sleep 1; done; exit 1; }
 wait_http_rpc
 DEPLOY_KEY=$K0 ./scripts/deploy.sh http://dp-anvil:8545 31337 dp
