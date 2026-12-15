@@ -1,5 +1,7 @@
 # Stub deploy: one-command Nitro Enclave stack, verified from scratch
 
+> **Run record, 2026-12-09.** The first from-scratch deploy of the stack with the stub app, kept as evidence. Defaults quoted here (BSC testnet RPC, chain 97, PCR0 not reproducible) were changed later: the stack now defaults to opBNB testnet and the enclave image builds reproducibly. Current instructions: [docs/DEPLOY.md](../../docs/DEPLOY.md#test-the-stack-alone-stub-app).
+
 Account **<TARGET_ACCOUNT_ID>**, region **ap-northeast-1 (Tokyo)**, stack `NitroDarkpool`.
 Final run: destroyed, then deployed from an empty `cdk.out`/`node_modules` at 2026-12-09T17:47:16Z; attestation checked off-instance at 17:53:48Z. The stack is left **running** (m6i.xlarge + ALB + WAF).
 

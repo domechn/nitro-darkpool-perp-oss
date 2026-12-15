@@ -1,5 +1,7 @@
 # DarkPool Perp demo: real Nitro Enclave on AWS, opBNB testnet
 
+> **Run record, December 2026.** This file keeps the dated outputs of the first remote runs as evidence (attestation checks, transactions, the scripted user). Most of it was recorded on BSC testnet (chain 97) before the move to opBNB testnet and before persistent KMS keys and snapshots. For current instructions see [docs/DEPLOY.md](../../docs/DEPLOY.md); for the design see [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md).
+
 **Current chain (2026-12-10 on-chain blob release): opBNB testnet (chain 5611).** Vault v2 [`0xD34111EFf2a864F15dd99460540E51E0c87F081f`](https://testnet.opbnbscan.com/address/0xD34111EFf2a864F15dd99460540E51E0c87F081f), EnclaveRegistry [`0x0D239c0273d05DB2596B8040CCdD239474Cc52aF`](https://testnet.opbnbscan.com/address/0x0D239c0273d05DB2596B8040CCdD239474Cc52aF), MockUSDT [`0x3783057D7e77782B44D8724D7205E3cc7ED84fC6`](https://testnet.opbnbscan.com/address/0x3783057D7e77782B44D8724D7205E3cc7ED84fC6), START_BLOCK 232295076, RPC https://opbnb-testnet-rpc.bnbchain.org, explorer https://testnet.opbnbscan.com. Batch blobs (account entries and order events, encrypted and tagged per trader) go in `settleBatch` calldata. The sections below describe the earlier BSC testnet runs (chain 97) and stay as a record.
 
 Deploy command for the opBNB contracts (same CIDR/certificate placeholders as below):

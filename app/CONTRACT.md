@@ -1,6 +1,6 @@
-# CONTRACT (app repo <-> infra repo)
+# CONTRACT (app <-> infra)
 
-Fixed points. The infra stack builds against exactly this; they do not change.
+The fixed interface between `app/` and `infra/`: how the enclave is built and run, the wire protocol, the crypto and the on-chain formats. The infra stack builds against exactly this. A change here is a breaking change for both sides and for the test vectors below. For the overall design see [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md).
 
 ## Build and run
 
@@ -10,13 +10,13 @@ Fixed points. The infra stack builds against exactly this; they do not change.
 | EIF | `nitro-cli build-enclave --docker-uri darkpool-enclave:latest --output-file enclave.eif` |
 | Run enclave | `nitro-cli run-enclave --eif-path enclave.eif --enclave-cid 16 --cpu-count 2 --memory 1536` (NOT `--debug-mode`, PCRs would be all zero and the Registry rejects them) |
 | Host | `cd host && npm ci && npm start` (Node.js 26.15.0). Listens on `PORT` (default 8080). `GET /health`, `GET /api/attestation?nonce=<hex>`, frontend at `/` |
-| Host env | `PORT`, `ENCLAVE_ADDR` (default `127.0.0.1:5005`), `RPC_URL`, `CHAIN_ID`, `VAULT_ADDRESS`, `REGISTRY_ADDRESS`, `USDT_ADDRESS`, `RELAYER_KEY`; on EC2 also `KMS_KEY_ID`, `MS_PARAM`, `AWS_REGION` |
+| Host env | `PORT`, `ENCLAVE_ADDR` (default `127.0.0.1:5005`), `RPC_URL`, `CHAIN_ID`, `VAULT_ADDRESS`, `REGISTRY_ADDRESS`, `USDT_ADDRESS`, `RELAYER_KEY`, `START_BLOCK`, `INSURANCE_ADDRESS`, `INDEX_MODE`; on EC2 also `KMS_KEY_ID`, `MS_PARAM`, `SNAPSHOT_BUCKET`, `AWS_REGION` |
 | Market maker | `cd mm && npm ci && npm start`, env `HOST_URL` plus the chain vars (`RPC_URL`, `CHAIN_ID`, `VAULT_ADDRESS`, `USDT_ADDRESS`, `MM_KEY`) |
 | Enclave bridge on EC2 | parent runs `socat TCP-LISTEN:5005,bind=127.0.0.1,fork,reuseaddr VSOCK-CONNECT:16:5005`; host talks only to `ENCLAVE_ADDR` |
 | Enclave inside EIF | entrypoint `darkpool-enclave --vsock-port 5005` (listens on vsock directly). For KMS it dials vsock CID 3 port 8000, where the parent runs `vsock-proxy 8000 kms.<region>.amazonaws.com 443` with an allowlist of that one host |
-| Dev enclave | `darkpool-enclave --dev [--listen 127.0.0.1:5005]` returns a mock attestation (`"mock": true`) |
+| Dev enclave | `darkpool-enclave --dev [--listen 127.0.0.1:5005] [--dev-ms <32-byte hex>]` returns a mock attestation (`"mock": true`); `--dev-ms` fixes the master secret so keys and snapshots survive a local restart |
 
-Chain params needed at runtime: `CHAIN_ID` (97 on BSC testnet, 31337 on local anvil), contract addresses from `contracts/script/Deploy.s.sol` (`scripts/deploy-local.sh` and `scripts/deploy-bsc-testnet.sh` wrap it). After starting a fresh enclave, the owner registers its signer: `node scripts/register-enclave.js` (reads `/api/attestation`, runs verify-attestation, calls `EnclaveRegistry.registerEnclave`). On restart of the enclave the owner must call `Vault.resetEpoch()` (testnet only).
+Chain params needed at runtime: `CHAIN_ID` (5611 on opBNB testnet, 97 on BSC testnet, 31337 on local anvil), contract addresses from `contracts/script/Deploy.s.sol` (`scripts/deploy.sh` wraps it for anvil; `scripts/deploy-bsc-testnet.js` deploys from the forge artifacts to BSC testnet or, with `NETWORK=opbnb`, opBNB testnet). After the first start of an enclave with a new master secret, the owner registers its signer: `node scripts/register-enclave.js` (reads `/api/attestation`, runs verify-attestation, calls `EnclaveRegistry.registerEnclave`). A restart with the same master secret keeps the signer and restores state from the sealed snapshot (`restore` below); `Vault.resetEpoch()` (testnet only) is needed only when no valid snapshot exists.
 
 ## Enclave wire protocol
 
@@ -29,16 +29,17 @@ Units: price = USDT micro per 1 BTC (`60000000000` = 60,000 USDT); size = 1e-8 B
 |---|---|---|
 | `health` | none | `{"ok":true}` (required) |
 | `attestation` | `{"nonce":"<hex>"}` | `{"doc_b64","signer_address","enc_pubkey_hex","pcr0_hex","mock":bool}` (required). Real: COSE_Sign1 from `/dev/nsm`, `public_key` = 65-byte uncompressed secp256k1 signer key, `user_data` = 32-byte X25519 enc pubkey, `nonce` echoed. `--dev`: JSON document with `"MOCK": true`, `mock:true` |
-| `info` | none | `{keys_ready:false, mock}` before `kms_init`; afterwards signer, enc pubkey, configured, index price, next batch id, deposits processed, `min_size_e8` (minimum order size, 1e-8 BTC units) and `max_value` (upper bound of raw price/size) |
+| `info` | none | `{keys_ready:false, mock}` before `kms_init`; afterwards signer, enc pubkey, configured, chain id, vault, index price, next batch id, deposits processed, `min_size_e8` (minimum order size, 1e-8 BTC units), `max_value` (upper bound of raw price/size), `mmr_bp` (maintenance margin), `liq_fee_bp` (liquidation penalty), `insurance`, `insurance_balance`, `socialized_loss` |
 | `kms_init` | `{region, key_id, access_key_id, secret_access_key, session_token, ciphertext_b64?}` | not with `--dev`. Without `ciphertext_b64`: KMS `GenerateDataKey`, returns `{ciphertext_b64, created:true, signer_address, enc_pubkey_hex}` for the host to store. With it: KMS `Decrypt`. Both send a Recipient (attestation with a fresh in-enclave RSA-2048 key, `RSAES_OAEP_SHA_256`), so only the enclave sees the plaintext. Every method except `health`, `info`, `kms_init` fails with `enclave keys not initialized` until it succeeds |
-| `configure` | `{chain_id, vault, next_batch_id?, prev_root?}` | once per enclave life; sets the EIP-712 domain and the chain cursor |
+| `restore` | `{chain_id, vault, batch_id, state_root, snapshot_b64, insurance?}` | instead of `configure`, when the chain root is non-zero: loads the sealed snapshot of batch `batch_id`. Rejected unless it decrypts under this enclave's state key with AAD bound to chain, vault, batch id and `state_root`, and its header matches (`nextBatchId = batch_id + 1`, `prevRoot = state_root`) |
+| `configure` | `{chain_id, vault, next_batch_id?, prev_root?, insurance?}` | once per enclave life; sets the EIP-712 domain, the chain cursor and the insurance account |
 | `price` | `{price}` | sets index price (host fed, demo trust shortcut) |
 | `deposit` | `{user, amount, index}` | host forwards Vault `Deposit` events; `index` must equal the next unprocessed index (replays are ignored) |
 | `submit` | `{envelope: "<hex ECIES>"}` | `{seq, ...}`. Envelope plaintext JSON, see below |
 | `mailbox` | `{trader, after}` | `{items:[{i, ct}]}` ciphertexts encrypted to the trader's reply key |
 | `bands` | none | signed `{payload, sig, signer}`; coarse liquidity bands (low/med/high, none) within 0.1% / 0.5% of index |
 | `rfq` | `{side, size}` | signed answer `full` / `partial` / `none` (simple global counter, 60/min) |
-| `batches` | `{since?}` | `{batches:[{batchId, prevRoot, newRoot, blobHash, depositsProcessed, withdrawals:[{user,amount}], sig, signer, blob (0x hex bytes), ts}]}` |
+| `batches` | `{since?}` | `{batches:[{batchId, prevRoot, newRoot, blobHash, depositsProcessed, withdrawals:[{user,amount}], sig, signer, blob (0x hex bytes), ts, snapshot?}]}`; `snapshot` (base64, newest batch only) is the sealed state after that batch, which the host stores before `settleBatch` |
 | `batch_now` | none | test hook: build a batch immediately if state changed (normally every 15 s) |
 
 ### Envelope plaintext (before ECIES)
@@ -64,7 +65,8 @@ The enclave accepts an envelope when the signature recovers to the trader, or wh
 ## Master secret and KMS
 
 * Master secret (MS): 32 bytes, created by KMS `GenerateDataKey` and only ever decrypted into the enclave (KMS `CiphertextForRecipient`, a CMS EnvelopedData: RSAES-OAEP-SHA256 key transport, AES-256-CBC content; parsed in Go, BER or DER).
-* Derived with HKDF-SHA256 (no salt, 32 bytes each): signer secp256k1 key `info = "darkpool-signer-v1"`, X25519 enc key `info = "darkpool-x25519-v1"`, account salt secret `info = "darkpool-salt-v1"`.
+* Derived with HKDF-SHA256 (no salt, 32 bytes each): signer secp256k1 key `info = "darkpool-signer-v1"`, X25519 enc key `info = "darkpool-x25519-v1"`, account salt secret `info = "darkpool-salt-v1"`, snapshot state key `info = "darkpool-state-v1"`.
+* State snapshot: `0x01 || nonce(12) || AES-256-GCM(JSON state)` under the state key, AAD = `keccak256("darkpool-state-v1" || chainId(32) || vault(20) || batchId(32) || root(32))`. The host stores it as `s3://<SNAPSHOT_BUCKET>/snapshots/<batchId>.bin` (and a local cache) before `settleBatch`.
 * The host stores the KMS `CiphertextBlob` (base64) in SSM SecureString `/nitro-darkpool/ms-ciphertext` and never overwrites it.
 * KMS key policy: account root administers the key; the instance role may `GenerateDataKey` / `Decrypt` only when `kms:RecipientAttestation:ImageSha384` (PCR0) is in the allowlist; `kms:Decrypt` without an attestation and every `kms:ReEncrypt*` are denied for all principals. `infra/deploy.sh` keeps the allowlist in SSM `/nitro-darkpool/pcr0-allow` (newest 2 values).
 * `--dev` keeps random per-process keys and does not use KMS.
@@ -79,6 +81,7 @@ The enclave accepts an envelope when the signature recovers to the trader, or wh
   * `Query(address trader,uint256 nonce)`
   * `Authorize(address trader,address session,uint256 expiry)`
   * `Revoke(address trader,address session,uint256 nonce)`
+  * `ViewKey(address trader,uint256 version)`: signed by the wallet only, never sent to the enclave. The client derives the trader's X25519 view (reply) key as `HKDF-SHA256(ikm = canonical 65-byte signature, salt empty, info = "darkpool-viewkey-v1", 32 bytes)`, with `version = 1`. RFC 6979 wallets give the same signature every time, so the key is recoverable on any browser (`client/darkpool.js` `deriveViewKey`).
   * `orderHash` = the full EIP-712 digest of the Order.
 * Batch digest (signed raw, no prefix, by the enclave secp256k1 key; Vault `ecrecover`s it):
   `keccak256(abi.encode(chainid, vault, batchId, prevRoot, newRoot, blobHash, depositsProcessed, withdrawals))` with `withdrawals` as `(address user,uint256 amount)[]`.

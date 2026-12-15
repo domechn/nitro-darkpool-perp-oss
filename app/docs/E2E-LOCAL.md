@@ -1,5 +1,7 @@
 # Local end-to-end run (anvil)
 
+> **Run record, 2026-12-10.** The dated output of the first passing local run, kept as evidence. Test counts and the "Known gaps" below describe the code at that date; several gaps (real attestation, KMS keys, state snapshots) were closed later. The current commands are in the [README](../../README.md#run-locally).
+
 Run on 2026-12-10, macOS arm64. Enclave runs with `--dev` (mock attestation); chain is a local anvil (docker foundry image), chain id 31337.
 
 ## Command
